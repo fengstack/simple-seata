@@ -26,17 +26,24 @@ public class MessageFuture {
             throw new TimeoutException("cost " + (System.currentTimeMillis() - start) + " ms");
         }
 
-        if (resultMessage instanceof RuntimeException) {
-            throw (RuntimeException)resultMessage;
+        if (resultMessage instanceof TimeoutException) {
+            throw (TimeoutException) resultMessage;
+        } else if (resultMessage instanceof RuntimeException) {
+            throw (RuntimeException) resultMessage;
         } else if (resultMessage instanceof Throwable) {
-            throw new RuntimeException((Throwable)resultMessage);
+            throw new RuntimeException((Throwable) resultMessage);
         }
 
-        return resultMessage;
+        return resultMessage == NULL ? null : resultMessage;
     }
 
     public void setResultMessage(Object obj) {
-        this.resultMessage = (obj == null ? NULL : obj);
+        synchronized (this) {
+            if (this.resultMessage != null) {
+                return;
+            }
+            this.resultMessage = (obj == null ? NULL : obj);
+        }
         latch.countDown();
     }
 

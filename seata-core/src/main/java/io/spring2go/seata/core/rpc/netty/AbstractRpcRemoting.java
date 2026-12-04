@@ -91,10 +91,13 @@ public abstract class AbstractRpcRemoting extends ChannelDuplexHandler {
                 }
 
                 for (MessageFuture messageFuture : timeoutMessageFutures) {
-                    futures.remove(messageFuture.getRequestMessage().getId());
-                    messageFuture.setResultMessage(null);
-                    if (LOGGER.isDebugEnabled()) {
-                        LOGGER.debug("timeout clear future : " + messageFuture.getRequestMessage().getBody());
+                    long msgId = messageFuture.getRequestMessage().getId();
+                    if (futures.remove(msgId) != null) {
+                        messageFuture.setResultMessage(
+                                new TimeoutException("RPC timeout cleared by timer, msgId=" + msgId));
+                        if (LOGGER.isDebugEnabled()) {
+                            LOGGER.debug("timeout clear future : " + messageFuture.getRequestMessage().getBody());
+                        }
                     }
                 }
                 nowMills = System.currentTimeMillis();
@@ -223,6 +226,7 @@ public abstract class AbstractRpcRemoting extends ChannelDuplexHandler {
             try {
                 return messageFuture.get(timeout, TimeUnit.MILLISECONDS);
             } catch (Exception exx) {
+                futures.remove(rpcMessage.getId());
                 LOGGER.error("wait response error:" + exx.getMessage() + ",ip:" + address + ",request:" + msg);
                 if (exx instanceof TimeoutException) {
                     throw (TimeoutException)exx;

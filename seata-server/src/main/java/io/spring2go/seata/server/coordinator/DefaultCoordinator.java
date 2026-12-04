@@ -157,21 +157,41 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
             long txId = request.getTransactionId();
             GlobalSession session = sessionManager.findGlobalSession(txId);
             if (session == null) {
-                // 会话已不存在，说明之前已经提交完成（TM 重试时可能再次到达），直接幂等返回成功
+                GlobalStatus finishedStatus = sessionManager.findFinishedStatus(txId);
+                if (finishedStatus == GlobalStatus.Rollbacked || finishedStatus == GlobalStatus.TimeoutRollbacked) {
+                    response.setGlobalStatus(finishedStatus);
+                    response.setResultCode(ResultCode.Failed);
+                    response.setTransactionExceptionCode(TransactionExceptionCode.GlobalTransactionStatusInvalid);
+                    response.setMsg("Global transaction [" + txId + "] already rollbacked with status ["
+                            + finishedStatus + "], reject commit");
+                    return response;
+                }
+                // 会话已不存在且未记录为已回滚，说明之前已经提交完成（TM 重试时可能再次到达），直接幂等返回成功
                 response.setGlobalStatus(GlobalStatus.Committed);
                 response.setResultCode(ResultCode.Success);
                 return response;
             }
 
-            completeCommit(session);
+            boolean accepted = completeCommit(session);
+            GlobalStatus currentStatus = session.getStatus();
+            response.setGlobalStatus(currentStatus != null ? currentStatus : GlobalStatus.UnKnown);
+            if (!accepted) {
+                response.setResultCode(ResultCode.Failed);
+                response.setTransactionExceptionCode(TransactionExceptionCode.GlobalTransactionStatusInvalid);
+                response.setMsg("Global transaction [" + txId + "] is in status [" + currentStatus
+                        + "], reject commit");
+                return response;
+            }
 
-            response.setGlobalStatus(session.getStatus());
             response.setResultCode(ResultCode.Success);
-            if (session.getStatus() == GlobalStatus.Committed && LOGGER.isInfoEnabled()) {
+            if (currentStatus == GlobalStatus.Committed && LOGGER.isInfoEnabled()) {
                 LOGGER.info("Successfully committed global transaction [" + txId + "]");
             }
         } catch (Exception ex) {
             LOGGER.error("Failed to commit global transaction [" + request.getTransactionId() + "]", ex);
+            if (response.getGlobalStatus() == null) {
+                response.setGlobalStatus(GlobalStatus.UnKnown);
+            }
             response.setResultCode(ResultCode.Failed);
             response.setMsg(ex.getMessage());
         }
@@ -185,21 +205,42 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
             long txId = request.getTransactionId();
             GlobalSession session = sessionManager.findGlobalSession(txId);
             if (session == null) {
-                // 会话已不存在，说明之前已经回滚完成（TM 重试时可能再次到达），直接幂等返回成功
-                response.setGlobalStatus(GlobalStatus.Rollbacked);
+                GlobalStatus finishedStatus = sessionManager.findFinishedStatus(txId);
+                if (finishedStatus == GlobalStatus.Committed) {
+                    response.setGlobalStatus(GlobalStatus.Committed);
+                    response.setResultCode(ResultCode.Failed);
+                    response.setTransactionExceptionCode(TransactionExceptionCode.GlobalTransactionStatusInvalid);
+                    response.setMsg("Global transaction [" + txId + "] already committed, reject rollback");
+                    return response;
+                }
+                // 会话已不存在且未记录为已提交，说明之前已经回滚完成（TM 重试时可能再次到达），直接幂等返回成功
+                response.setGlobalStatus(finishedStatus == GlobalStatus.TimeoutRollbacked
+                        ? GlobalStatus.TimeoutRollbacked : GlobalStatus.Rollbacked);
                 response.setResultCode(ResultCode.Success);
                 return response;
             }
 
-            completeRollback(session);
+            boolean accepted = completeRollback(session, false);
+            GlobalStatus currentStatus = session.getStatus();
+            response.setGlobalStatus(currentStatus != null ? currentStatus : GlobalStatus.UnKnown);
+            if (!accepted) {
+                response.setResultCode(ResultCode.Failed);
+                response.setTransactionExceptionCode(TransactionExceptionCode.GlobalTransactionStatusInvalid);
+                response.setMsg("Global transaction [" + txId + "] is in status [" + currentStatus
+                        + "], reject rollback");
+                return response;
+            }
 
-            response.setGlobalStatus(session.getStatus());
             response.setResultCode(ResultCode.Success);
-            if (session.getStatus() == GlobalStatus.Rollbacked && LOGGER.isInfoEnabled()) {
+            if ((currentStatus == GlobalStatus.Rollbacked || currentStatus == GlobalStatus.TimeoutRollbacked)
+                    && LOGGER.isInfoEnabled()) {
                 LOGGER.info("Successfully rollbacked global transaction [" + txId + "]");
             }
         } catch (Exception ex) {
             LOGGER.error("Failed to rollback global transaction [" + request.getTransactionId() + "]", ex);
+            if (response.getGlobalStatus() == null) {
+                response.setGlobalStatus(GlobalStatus.UnKnown);
+            }
             response.setResultCode(ResultCode.Failed);
             response.setMsg(ex.getMessage());
         }
@@ -211,7 +252,7 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
      * 只有所有分支都成功才算是完成；任何一个分支失败都不能宣布提交成功，
      * 会话保留在 CommitRetrying 状态，等 timeoutCheck() 线程重试。
      */
-    private void completeCommit(GlobalSession session) {
+    private boolean completeCommit(GlobalSession session) {
         synchronized (session.getSessionLock()) {
             // 状态机校验：只允许一阶段（Begin）、上次没做完（CommitRetrying）以及
             // 中断在半路的 Committing 进入提交流程。会话已走上回滚链路时
@@ -222,50 +263,66 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
                     && status != GlobalStatus.CommitRetrying) {
                 LOGGER.error("Global transaction [" + session.getXid() + "] is in status [" + status
                         + "], reject commit");
-                return;
+                return false;
             }
             session.changeStatus(GlobalStatus.Committing);
             boolean allBranchesDone = dispatchBranchCommit(session);
 
             if (allBranchesDone) {
-                // 所有分支提交成功：释放全局锁，删除会话
+                // 所有分支提交成功：释放全局锁，记录终态并删除会话
                 lockManager.releaseLocks(session);
                 session.changeStatus(GlobalStatus.Committed);
+                sessionManager.recordFinishedStatus(session.getTransactionId(), GlobalStatus.Committed);
                 sessionManager.removeGlobalSession(session);
             } else {
                 session.changeStatus(GlobalStatus.CommitRetrying);
                 LOGGER.error("Global transaction [" + session.getXid() + "] branch commit failed, will retry later");
             }
+            return true;
         }
+    }
+
+    private boolean completeRollback(GlobalSession session) {
+        return completeRollback(session, false);
     }
 
     /**
      * 二阶段回滚：按注册的逆序向所有 RM 分支派发 BranchRollbackRequest。
      * 只有所有分支都补偿成功才算是完成；任何一个分支失败都不能宣布回滚成功，
-     * 否则数据不一致且再也没人补偿。会话保留在 RollbackRetrying 状态重试。
+     * 否则数据不一致且再也没人补偿。会话保留在 RollbackRetrying / TimeoutRollbackRetrying 状态重试。
      */
-    private void completeRollback(GlobalSession session) {
+    private boolean completeRollback(GlobalSession session, boolean timeout) {
         synchronized (session.getSessionLock()) {
             // 与 completeCommit 对称：已走上提交链路的会话拒绝回滚（反之亦然），
             // 防止同一事务的分支一半提交一半回滚
             GlobalStatus status = session.getStatus();
             if (status != GlobalStatus.Begin && status != GlobalStatus.Rollbacking
-                    && status != GlobalStatus.RollbackRetrying) {
+                    && status != GlobalStatus.RollbackRetrying
+                    && status != GlobalStatus.TimeoutRollbacking
+                    && status != GlobalStatus.TimeoutRollbackRetrying) {
                 LOGGER.error("Global transaction [" + session.getXid() + "] is in status [" + status
                         + "], reject rollback");
-                return;
+                return false;
             }
-            session.changeStatus(GlobalStatus.Rollbacking);
+            boolean effectiveTimeout = timeout
+                    || status == GlobalStatus.TimeoutRollbacking
+                    || status == GlobalStatus.TimeoutRollbackRetrying;
+            session.changeStatus(effectiveTimeout ? GlobalStatus.TimeoutRollbacking : GlobalStatus.Rollbacking);
             boolean allBranchesDone = dispatchBranchRollback(session);
 
             if (allBranchesDone) {
                 lockManager.releaseLocks(session);
-                session.changeStatus(GlobalStatus.Rollbacked);
+                GlobalStatus finalStatus = effectiveTimeout
+                        ? GlobalStatus.TimeoutRollbacked : GlobalStatus.Rollbacked;
+                session.changeStatus(finalStatus);
+                sessionManager.recordFinishedStatus(session.getTransactionId(), finalStatus);
                 sessionManager.removeGlobalSession(session);
             } else {
-                session.changeStatus(GlobalStatus.RollbackRetrying);
+                session.changeStatus(effectiveTimeout
+                        ? GlobalStatus.TimeoutRollbackRetrying : GlobalStatus.RollbackRetrying);
                 LOGGER.error("Global transaction [" + session.getXid() + "] branch rollback failed, will retry later");
             }
+            return true;
         }
     }
 
@@ -348,13 +405,16 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
     public void timeoutCheck() {
         for (GlobalSession session : sessionManager.allSessions()) {
             try {
-                if (session.getStatus() == GlobalStatus.Begin && isTimeout(session)) {
+                GlobalStatus status = session.getStatus();
+                if (status == GlobalStatus.Begin && isTimeout(session)) {
                     LOGGER.warn("Global transaction [" + session.getXid() + "] timed out, auto rollback");
-                    completeRollback(session);
-                } else if (session.getStatus() == GlobalStatus.CommitRetrying) {
+                    completeRollback(session, true);
+                } else if (status == GlobalStatus.CommitRetrying) {
                     completeCommit(session);
-                } else if (session.getStatus() == GlobalStatus.RollbackRetrying) {
-                    completeRollback(session);
+                } else if (status == GlobalStatus.RollbackRetrying) {
+                    completeRollback(session, false);
+                } else if (status == GlobalStatus.TimeoutRollbackRetrying) {
+                    completeRollback(session, true);
                 }
             } catch (Exception ex) {
                 LOGGER.error("Timeout check failed for global transaction [" + session.getXid() + "]", ex);
@@ -379,11 +439,13 @@ public class DefaultCoordinator implements TCInboundHandler, TransactionMessageH
     @Override
     public GlobalStatusResponse handle(GlobalStatusRequest globalStatus, RpcContext rpcContext) {
         GlobalStatusResponse response = new GlobalStatusResponse();
-        GlobalSession session = sessionManager.findGlobalSession(globalStatus.getTransactionId());
+        long txId = globalStatus.getTransactionId();
+        GlobalSession session = sessionManager.findGlobalSession(txId);
         if (session != null) {
             response.setGlobalStatus(session.getStatus());
         } else {
-            response.setGlobalStatus(GlobalStatus.Finished);
+            GlobalStatus finishedStatus = sessionManager.findFinishedStatus(txId);
+            response.setGlobalStatus(finishedStatus != null ? finishedStatus : GlobalStatus.Finished);
         }
         response.setResultCode(ResultCode.Success);
         return response;

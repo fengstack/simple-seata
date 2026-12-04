@@ -121,10 +121,11 @@ public class UndoLogManager {
                 exists = true;
                 int state = rs.getInt("log_status");
                 if (state != State.Normal.getValue()) {
-                    // 已经是 GlobalFinished 状态，说明之前已经做过空回滚防悬挂处理，直接幂等返回
+                    // 已经是 GlobalFinished 状态，说明之前已经做过空回滚防悬挂处理，直接提交只读事务并幂等返回
                     if (LOGGER.isInfoEnabled()) {
                         LOGGER.info("xid {} branch {} undo_log status is GlobalFinished, ignore rollback", xid, branchId);
                     }
+                    conn.commit();
                     return;
                 }
 
@@ -186,9 +187,10 @@ public class UndoLogManager {
     }
 
     public static void deleteUndoLog(String xid, long branchId, Connection conn) throws SQLException {
-        PreparedStatement deletePST = conn.prepareStatement(DELETE_UNDO_LOG_SQL);
-        deletePST.setLong(1, branchId);
-        deletePST.setString(2, xid);
-        deletePST.executeUpdate();
+        try (PreparedStatement deletePST = conn.prepareStatement(DELETE_UNDO_LOG_SQL)) {
+            deletePST.setLong(1, branchId);
+            deletePST.setString(2, xid);
+            deletePST.executeUpdate();
+        }
     }
 }

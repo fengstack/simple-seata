@@ -33,6 +33,7 @@ public class TransactionalTemplate {
                 : new DefaultGlobalTransaction(transactionManager);
 
         tx.begin(timeout, name);
+        String xid = tx.getXid();
         T rs;
         try {
             rs = business.execute();
@@ -40,7 +41,7 @@ public class TransactionalTemplate {
             try {
                 tx.rollback();
             } catch (TransactionException te) {
-                LOGGER.error("Failed to rollback global transaction [" + tx.getXid() + "]", te);
+                LOGGER.error("Failed to rollback global transaction [" + xid + "]", te);
             }
             throw th;
         }

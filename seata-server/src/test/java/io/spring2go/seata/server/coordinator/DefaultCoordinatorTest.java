@@ -310,7 +310,7 @@ public class DefaultCoordinatorTest {
         Assert.assertEquals(GlobalStatus.RollbackRetrying, resp.getGlobalStatus());
         Assert.assertEquals(2, dispatchedResources.size());
 
-        // 第二次重试（db_storage 恢复）：只应向未完成的 db_storage 派发，不应重复派发已成功的 db_account
+        // 重试时不应重复派发已完成的 db_account 分支
         dispatchedResources.clear();
         storageShouldFail.set(false);
         coord.timeoutCheck();
@@ -318,6 +318,131 @@ public class DefaultCoordinatorTest {
         Assert.assertNull(sessionManager.findGlobalSession(txId));
         Assert.assertEquals("重试时不应重复派发已完成的 db_account 分支", 1, dispatchedResources.size());
         Assert.assertEquals("db_storage", dispatchedResources.get(0));
+    }
+
+    @Test
+    public void testLateCommitAfterTimeoutRollbackIsRejected() throws Exception {
+        RecordingSender sender = new RecordingSender();
+        DefaultCoordinator coord = new DefaultCoordinator(sessionManager, lockManager, sender);
+        RpcContext rpcContext = new RpcContext();
+        rpcContext.setApplicationId("app-order");
+
+        GlobalBeginRequest beginRequest = new GlobalBeginRequest();
+        beginRequest.setTransactionName("timeoutTx");
+        beginRequest.setTimeout(50);
+        long txId = XID.getTransactionId(coord.handle(beginRequest, rpcContext).getXid());
+
+        BranchRegisterRequest branchRequest = new BranchRegisterRequest();
+        branchRequest.setTransactionId(txId);
+        branchRequest.setBranchType(BranchType.AT);
+        branchRequest.setResourceId("db_order");
+        branchRequest.setLockKey("t_order:6001");
+        coord.handle(branchRequest, rpcContext);
+
+        Thread.sleep(100);
+        coord.timeoutCheck();
+        Assert.assertNull(sessionManager.findGlobalSession(txId));
+
+        // 验证 GlobalStatusRequest 返回 TimeoutRollbacked
+        GlobalStatusRequest statusRequest = new GlobalStatusRequest();
+        statusRequest.setTransactionId(txId);
+        GlobalStatusResponse statusResponse = coord.handle(statusRequest, rpcContext);
+        Assert.assertEquals(GlobalStatus.TimeoutRollbacked, statusResponse.getGlobalStatus());
+
+        // 迟到的 GlobalCommitRequest 必须被拒绝
+        GlobalCommitRequest lateCommit = new GlobalCommitRequest();
+        lateCommit.setTransactionId(txId);
+        GlobalCommitResponse commitResponse = coord.handle(lateCommit, rpcContext);
+        Assert.assertEquals(ResultCode.Failed, commitResponse.getResultCode());
+        Assert.assertEquals(TransactionExceptionCode.GlobalTransactionStatusInvalid,
+                commitResponse.getTransactionExceptionCode());
+        Assert.assertEquals(GlobalStatus.TimeoutRollbacked, commitResponse.getGlobalStatus());
+    }
+
+    @Test
+    public void testCommitWhileRollbackRetryingIsRejected() throws Exception {
+        FlakySender sender = new FlakySender();
+        DefaultCoordinator coord = new DefaultCoordinator(sessionManager, lockManager, sender);
+        RpcContext rpcContext = new RpcContext();
+        rpcContext.setApplicationId("app-order");
+
+        // 1. RollbackRetrying 场景
+        GlobalBeginRequest begin1 = new GlobalBeginRequest();
+        begin1.setTransactionName("rollbackRetryingTx");
+        begin1.setTimeout(60000);
+        long txId1 = XID.getTransactionId(coord.handle(begin1, rpcContext).getXid());
+
+        BranchRegisterRequest b1 = new BranchRegisterRequest();
+        b1.setTransactionId(txId1);
+        b1.setBranchType(BranchType.AT);
+        b1.setResourceId("db_order");
+        b1.setLockKey("t_order:7001");
+        coord.handle(b1, rpcContext);
+
+        GlobalRollbackRequest rollbackRequest = new GlobalRollbackRequest();
+        rollbackRequest.setTransactionId(txId1);
+        GlobalRollbackResponse rollbackResponse = coord.handle(rollbackRequest, rpcContext);
+        Assert.assertEquals(GlobalStatus.RollbackRetrying, rollbackResponse.getGlobalStatus());
+
+        GlobalCommitRequest commitRequest1 = new GlobalCommitRequest();
+        commitRequest1.setTransactionId(txId1);
+        GlobalCommitResponse commitResponse1 = coord.handle(commitRequest1, rpcContext);
+        Assert.assertEquals(ResultCode.Failed, commitResponse1.getResultCode());
+        Assert.assertEquals(TransactionExceptionCode.GlobalTransactionStatusInvalid,
+                commitResponse1.getTransactionExceptionCode());
+        Assert.assertEquals(GlobalStatus.RollbackRetrying, commitResponse1.getGlobalStatus());
+
+        // 2. TimeoutRollbackRetrying 场景
+        GlobalBeginRequest begin2 = new GlobalBeginRequest();
+        begin2.setTransactionName("timeoutRollbackRetryingTx");
+        begin2.setTimeout(50);
+        long txId2 = XID.getTransactionId(coord.handle(begin2, rpcContext).getXid());
+
+        BranchRegisterRequest b2 = new BranchRegisterRequest();
+        b2.setTransactionId(txId2);
+        b2.setBranchType(BranchType.AT);
+        b2.setResourceId("db_order");
+        b2.setLockKey("t_order:7002");
+        coord.handle(b2, rpcContext);
+
+        Thread.sleep(100);
+        coord.timeoutCheck();
+        GlobalSession session2 = sessionManager.findGlobalSession(txId2);
+        Assert.assertNotNull(session2);
+        Assert.assertEquals(GlobalStatus.TimeoutRollbackRetrying, session2.getStatus());
+
+        GlobalCommitRequest commitRequest2 = new GlobalCommitRequest();
+        commitRequest2.setTransactionId(txId2);
+        GlobalCommitResponse commitResponse2 = coord.handle(commitRequest2, rpcContext);
+        Assert.assertEquals(ResultCode.Failed, commitResponse2.getResultCode());
+        Assert.assertEquals(TransactionExceptionCode.GlobalTransactionStatusInvalid,
+                commitResponse2.getTransactionExceptionCode());
+        Assert.assertEquals(GlobalStatus.TimeoutRollbackRetrying, commitResponse2.getGlobalStatus());
+    }
+
+    @Test
+    public void testLateRollbackAfterCommitIsRejected() {
+        RpcContext rpcContext = new RpcContext();
+        rpcContext.setApplicationId("app-order");
+
+        GlobalBeginRequest beginRequest = new GlobalBeginRequest();
+        beginRequest.setTransactionName("committedTx");
+        beginRequest.setTimeout(60000);
+        long txId = XID.getTransactionId(coordinator.handle(beginRequest, rpcContext).getXid());
+
+        GlobalCommitRequest commitRequest = new GlobalCommitRequest();
+        commitRequest.setTransactionId(txId);
+        GlobalCommitResponse commitResponse = coordinator.handle(commitRequest, rpcContext);
+        Assert.assertEquals(ResultCode.Success, commitResponse.getResultCode());
+        Assert.assertEquals(GlobalStatus.Committed, commitResponse.getGlobalStatus());
+
+        GlobalRollbackRequest lateRollback = new GlobalRollbackRequest();
+        lateRollback.setTransactionId(txId);
+        GlobalRollbackResponse rollbackResponse = coordinator.handle(lateRollback, rpcContext);
+        Assert.assertEquals(ResultCode.Failed, rollbackResponse.getResultCode());
+        Assert.assertEquals(TransactionExceptionCode.GlobalTransactionStatusInvalid,
+                rollbackResponse.getTransactionExceptionCode());
+        Assert.assertEquals(GlobalStatus.Committed, rollbackResponse.getGlobalStatus());
     }
 
     /**

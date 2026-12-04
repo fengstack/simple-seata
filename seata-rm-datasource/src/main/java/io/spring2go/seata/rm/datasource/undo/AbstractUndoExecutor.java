@@ -6,11 +6,13 @@ import io.spring2go.seata.rm.datasource.sql.struct.Row;
 import io.spring2go.seata.rm.datasource.sql.struct.TableRecords;
 
 import java.math.BigDecimal;
+import java.sql.Blob;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Objects;
 
 /**
@@ -137,7 +139,11 @@ public abstract class AbstractUndoExecutor {
             }
             Row current = new Row();
             for (Field field : row.getFields()) {
-                Field copy = new Field(field.getName(), field.getType(), rs.getObject(field.getName()));
+                Object value = rs.getObject(field.getName());
+                if (value instanceof Blob) {
+                    value = blobToBytes((Blob) value);
+                }
+                Field copy = new Field(field.getName(), field.getType(), value);
                 copy.setKeyType(field.getKeyType());
                 current.add(copy);
             }
@@ -168,18 +174,61 @@ public abstract class AbstractUndoExecutor {
 
     /**
      * 带类型归一的字段值比较。后镜像来自 fastjson 反序列化（数值可能还原成
-     * Integer/Long/BigDecimal、日期还原成 java.util.Date），当前值来自 rs.getObject
-     * （BIGINT 是 Long、DATETIME 是 java.sql.Timestamp）。直接 Objects.equals 会把
-     * "同一个值、不同的类"误判成脏写，必须按数值大小/时间戳比较。
+     * Integer/Long/BigDecimal、日期还原成 java.util.Date/Timestamp、二进制还原成 byte[]），
+     * 当前值来自 rs.getObject（BIGINT 是 Long、DATETIME 是 java.sql.Timestamp）。
      */
-    private boolean fieldEquals(Object expected, Object actual) {
+    boolean fieldEquals(Object expected, Object actual) {
+        if (expected == actual) {
+            return true;
+        }
+        if (expected == null || actual == null) {
+            return false;
+        }
+        byte[] expectedBytes = toBytesIfBinary(expected);
+        byte[] actualBytes = toBytesIfBinary(actual);
+        if (expectedBytes != null && actualBytes != null) {
+            return Arrays.equals(expectedBytes, actualBytes);
+        }
         if (expected instanceof Number && actual instanceof Number) {
+            if (isSpecialFloatingPoint((Number) expected) || isSpecialFloatingPoint((Number) actual)) {
+                return Double.compare(((Number) expected).doubleValue(), ((Number) actual).doubleValue()) == 0;
+            }
             return new BigDecimal(expected.toString()).compareTo(new BigDecimal(actual.toString())) == 0;
         }
         if (expected instanceof java.util.Date && actual instanceof java.util.Date) {
             return ((java.util.Date) expected).getTime() == ((java.util.Date) actual).getTime();
         }
         return Objects.equals(expected, actual);
+    }
+
+    private boolean isSpecialFloatingPoint(Number number) {
+        if (number instanceof Double || number instanceof Float) {
+            double d = number.doubleValue();
+            return Double.isNaN(d) || Double.isInfinite(d);
+        }
+        return false;
+    }
+
+    private byte[] toBytesIfBinary(Object value) {
+        if (value instanceof byte[]) {
+            return (byte[]) value;
+        }
+        if (value instanceof Blob) {
+            return blobToBytes((Blob) value);
+        }
+        return null;
+    }
+
+    private byte[] blobToBytes(Blob blob) {
+        try {
+            long len = blob.length();
+            if (len == 0) {
+                return new byte[0];
+            }
+            return blob.getBytes(1L, (int) len);
+        } catch (SQLException e) {
+            throw new RuntimeException("Failed to read Blob bytes", e);
+        }
     }
 
     private String pkValueOf(Row row) {

@@ -13,11 +13,20 @@ import io.spring2go.seata.tm.TMClient;
 import io.spring2go.seata.tm.api.DefaultGlobalTransaction;
 import org.junit.*;
 
+import java.sql.Connection;
+import java.sql.Date;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.sql.Time;
+import java.sql.Timestamp;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 public class EndToEndIntegrationTest {
 
@@ -243,5 +252,119 @@ public class EndToEndIntegrationTest {
         } finally {
             connProxy.close();
         }
+    }
+
+    @Test
+    public void testSelectForUpdateRetryReadsFreshDataAfterRollback() throws Exception {
+        DefaultGlobalTransaction tx1 = new DefaultGlobalTransaction();
+        tx1.begin();
+        // 事务 1 将库存从 100 扣减为 80 并本地提交，持有全局行锁 storage_tbl:1
+        storageService.deduct("C001", 20);
+        Assert.assertEquals(80, storageService.getCount("C001"));
+
+        final CountDownLatch queryStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> future = executor.submit(new Callable<Integer>() {
+                @Override
+                public Integer call() throws Exception {
+                    DefaultGlobalTransaction tx2 = new DefaultGlobalTransaction();
+                    tx2.begin();
+                    try (Connection conn = storageDb.getConnection();
+                         PreparedStatement ps = conn.prepareStatement(
+                                 "SELECT count FROM storage_tbl WHERE commodity_code = ? FOR UPDATE")) {
+                        ps.setString(1, "C001");
+                        queryStarted.countDown();
+                        try (ResultSet rs = ps.executeQuery()) {
+                            Assert.assertTrue("Expected row for C001", rs.next());
+                            return rs.getInt(1);
+                        }
+                    } finally {
+                        tx2.commit();
+                    }
+                }
+            });
+
+            Assert.assertTrue(queryStarted.await(3, TimeUnit.SECONDS));
+            // 等待子线程至少触发一轮全局锁冲突进入重试，再回滚事务 1 释放全局锁并还原数据为 100
+            Thread.sleep(35);
+            tx1.rollback();
+
+            int countSeenByTx2 = future.get(5, TimeUnit.SECONDS);
+            Assert.assertEquals("SELECT FOR UPDATE 重试成功后必须读到最新已还原的值 100，而非冲突前的脏快照 80",
+                    100, countSeenByTx2);
+        } finally {
+            if (tx1.getXid() != null) {
+                tx1.rollback();
+            }
+            executor.shutdown();
+        }
+    }
+
+    @Test
+    public void testRollbackWithTimestampAndBinaryColumns() throws Exception {
+        try (Connection rawConn = storageDb.getPlainConnection();
+             Statement stmt = rawConn.createStatement()) {
+            stmt.execute("CREATE TABLE IF NOT EXISTS event_test_tbl ("
+                    + "id BIGINT NOT NULL, "
+                    + "updated_at TIMESTAMP NOT NULL, "
+                    + "biz_date DATE NOT NULL, "
+                    + "biz_time TIME NOT NULL, "
+                    + "payload VARBINARY(64) NOT NULL, "
+                    + "PRIMARY KEY (id))");
+            stmt.execute("CREATE INDEX IF NOT EXISTS idx_event_updated_at ON event_test_tbl (updated_at)");
+            stmt.execute("DELETE FROM event_test_tbl");
+        }
+
+        Timestamp origTs = Timestamp.valueOf("2026-12-04 10:20:30.456");
+        Date origDate = Date.valueOf("2026-12-04");
+        Time origTime = Time.valueOf("10:20:30");
+        byte[] origPayload = new byte[]{0x11, 0x22, 0x33, (byte) 0xFE};
+
+        try (Connection rawConn = storageDb.getPlainConnection();
+             PreparedStatement insert = rawConn.prepareStatement(
+                     "INSERT INTO event_test_tbl (id, updated_at, biz_date, biz_time, payload) VALUES (?, ?, ?, ?, ?)")) {
+            insert.setLong(1, 1L);
+            insert.setTimestamp(2, origTs);
+            insert.setDate(3, origDate);
+            insert.setTime(4, origTime);
+            insert.setBytes(5, origPayload);
+            insert.executeUpdate();
+        }
+
+        Timestamp newTs = Timestamp.valueOf("2026-12-04 11:22:33.789");
+        Date newDate = Date.valueOf("2026-12-05");
+        Time newTime = Time.valueOf("11:22:33");
+        byte[] newPayload = new byte[]{0x44, 0x55, 0x66};
+
+        DefaultGlobalTransaction tx = new DefaultGlobalTransaction();
+        tx.begin();
+        try {
+            try (Connection conn = storageDb.getConnection();
+                 PreparedStatement update = conn.prepareStatement(
+                         "UPDATE event_test_tbl SET updated_at = ?, biz_date = ?, biz_time = ?, payload = ? WHERE id = ?")) {
+                update.setTimestamp(1, newTs);
+                update.setDate(2, newDate);
+                update.setTime(3, newTime);
+                update.setBytes(4, newPayload);
+                update.setLong(5, 1L);
+                update.executeUpdate();
+            }
+        } finally {
+            // 触发二阶段回滚：必须通过后镜像防脏写校验并精确还原 TIMESTAMP(含毫秒)/DATE/TIME/VARBINARY
+            tx.rollback();
+        }
+
+        try (Connection rawConn = storageDb.getPlainConnection();
+             PreparedStatement query = rawConn.prepareStatement(
+                     "SELECT updated_at, biz_date, biz_time, payload FROM event_test_tbl WHERE id = 1");
+             ResultSet rs = query.executeQuery()) {
+            Assert.assertTrue(rs.next());
+            Assert.assertEquals(origTs.getTime(), rs.getTimestamp("updated_at").getTime());
+            Assert.assertEquals(origDate.getTime(), rs.getDate("biz_date").getTime());
+            Assert.assertEquals(origTime.getTime(), rs.getTime("biz_time").getTime());
+            Assert.assertArrayEquals(origPayload, rs.getBytes("payload"));
+        }
+        Assert.assertEquals(0, DataSourceProvider.getUndoLogCount(storageDb));
     }
 }

@@ -388,12 +388,16 @@ public abstract class AbstractRpcRemotingClient extends AbstractRpcRemoting
                 if (LOGGER.isInfoEnabled()) {
                     LOGGER.info("channel " + ctx.channel() + " read idle.");
                 }
+                String serverAddress = getAddressFromContext(ctx);
                 try {
-                    nettyClientKeyPool.invalidateObject(poolKeyMap.get(ctx.channel().remoteAddress()), ctx.channel());
+                    NettyPoolKey poolKey = poolKeyMap.get(serverAddress);
+                    if (poolKey != null) {
+                        nettyClientKeyPool.invalidateObject(poolKey, ctx.channel());
+                    }
                 } catch (Exception exx) {
                     LOGGER.error(exx.getMessage());
                 } finally {
-                    releaseChannel(ctx.channel(), getAddressFromContext(ctx));
+                    releaseChannel(ctx.channel(), serverAddress);
                 }
             }
             if (idleStateEvent == IdleStateEvent.WRITER_IDLE_STATE_EVENT) {

@@ -44,12 +44,12 @@ public class SelectForUpdateExecutor<S extends Statement> extends BaseTransactio
         selectSQLAppender.append(" FOR UPDATE");
         String selectPKSQL = selectSQLAppender.toString();
 
+        boolean lockAcquired = false;
         try {
             if (originalAutoCommit) {
                 conn.setAutoCommit(false);
             }
             sp = conn.setSavepoint();
-            rs = statementCallback.execute(statementProxy.getTargetStatement(), args);
 
             while (true) {
                 // Try to get global lock of those rows selected
@@ -57,6 +57,9 @@ public class SelectForUpdateExecutor<S extends Statement> extends BaseTransactio
                 PreparedStatement pstPK = null;
                 ResultSet rsPK = null;
                 try {
+                    // 每次尝试（含锁冲突重试）都重新执行查询，避免重试后返回冲突前的旧脏快照
+                    rs = statementCallback.execute(statementProxy.getTargetStatement(), args);
+
                     if (paramAppender.isEmpty()) {
                         stPK = statementProxy.getConnection().createStatement();
                         rsPK = stPK.executeQuery(selectPKSQL);
@@ -70,9 +73,12 @@ public class SelectForUpdateExecutor<S extends Statement> extends BaseTransactio
 
                     TableRecords selectPKRows = TableRecords.buildRecords(getTableMeta(), rsPK);
                     statementProxy.getConnectionProxy().checkLock(selectPKRows);
+                    lockAcquired = true;
                     break;
 
                 } catch (LockConflictException lce) {
+                    closeQuietly(rs);
+                    rs = null;
                     conn.rollback(sp);
                     lockRetryController.sleep(lce);
 
@@ -90,13 +96,46 @@ public class SelectForUpdateExecutor<S extends Statement> extends BaseTransactio
             }
 
         } finally {
-            if (sp != null) {
-                conn.releaseSavepoint(sp);
+            if (!lockAcquired) {
+                closeQuietly(rs);
+                rs = null;
+                if (sp != null) {
+                    try {
+                        conn.rollback(sp);
+                    } catch (SQLException ignored) {
+                    }
+                }
+                if (originalAutoCommit) {
+                    try {
+                        conn.rollback();
+                    } catch (SQLException ignored) {
+                    }
+                }
+            } else if (sp != null) {
+                try {
+                    conn.releaseSavepoint(sp);
+                } catch (SQLException ignored) {
+                }
             }
             if (originalAutoCommit) {
-                conn.setAutoCommit(true);
+                try {
+                    conn.setAutoCommit(true);
+                } catch (SQLException ex) {
+                    if (lockAcquired) {
+                        throw ex;
+                    }
+                }
             }
         }
         return rs;
+    }
+
+    private void closeQuietly(ResultSet rs) {
+        if (rs != null) {
+            try {
+                rs.close();
+            } catch (SQLException ignored) {
+            }
+        }
     }
 }

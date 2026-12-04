@@ -9,6 +9,9 @@ import io.spring2go.seata.rm.datasource.sql.struct.TableRecords;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.math.BigDecimal;
+import java.sql.Date;
+import java.sql.Timestamp;
 import java.sql.Types;
 
 public class MySQLUndoExecutorTest {
@@ -100,5 +103,32 @@ public class MySQLUndoExecutorTest {
         // 插入操作的反向补偿是 DELETE
         String undoSQL = executor.buildUndoSQL().trim();
         Assert.assertEquals("DELETE FROM t_account WHERE id = ?", undoSQL);
+    }
+
+    @Test
+    public void testFieldEqualsHandlesTemporalBinaryNumericAndNullValues() {
+        SQLUndoLog sqlUndoLog = new SQLUndoLog();
+        sqlUndoLog.setSqlType(SQLType.UPDATE);
+        AbstractUndoExecutor executor = UndoExecutorFactory.getUndoExecutor(JdbcConstants.MYSQL, sqlUndoLog);
+
+        // Timestamp 与 java.util.Date 按毫秒比较
+        Timestamp ts = Timestamp.valueOf("2026-12-04 13:15:30.789");
+        Assert.assertTrue(executor.fieldEquals(ts, new Date(ts.getTime())));
+        Assert.assertFalse(executor.fieldEquals(ts, new Timestamp(ts.getTime() + 1)));
+
+        // 二进制 byte[] 内容比较
+        Assert.assertTrue(executor.fieldEquals(new byte[]{1, 2, 3}, new byte[]{1, 2, 3}));
+        Assert.assertFalse(executor.fieldEquals(new byte[]{1, 2, 3}, new byte[]{1, 2, 4}));
+
+        // 数值类型与精度、NaN 处理
+        Assert.assertTrue(executor.fieldEquals(new BigDecimal("100.00"), new BigDecimal("100")));
+        Assert.assertTrue(executor.fieldEquals(100, 100L));
+        Assert.assertTrue(executor.fieldEquals(Double.NaN, Double.NaN));
+        Assert.assertFalse(executor.fieldEquals(Double.NaN, 1.0));
+
+        // null 处理
+        Assert.assertTrue(executor.fieldEquals(null, null));
+        Assert.assertFalse(executor.fieldEquals(null, "a"));
+        Assert.assertFalse(executor.fieldEquals("a", null));
     }
 }
