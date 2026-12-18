@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simple-Seata — 轻量级教学向分布式事务框架</title>
+  <meta name="description" content="Simple-Seata 提炼 Apache Seata (Fescar) 的核心精髓，聚焦 Netty 自定义二进制 RPC 与 AT 模式全闭环，适合源码研读与单步调试。" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function () {
+      var saved = localStorage.getItem('simple-seata-theme');
+      var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      if (saved === 'dark' || (!saved && prefersDark)) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
+</head>
+<body>
+  <div class="page-backdrop" aria-hidden="true"></div>
+
+  <!-- Navigation -->
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="./favicon.svg" alt="Simple-Seata Logo" />
+        <span>Simple-Seata</span>
+        <span class="brand-tag">AT 模式源码归档</span>
+      </a>
+
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#features">核心特性</a>
+        <a href="#at-flow">AT 原理演示</a>
+        <a href="#protocol">二进制协议</a>
+        <a href="#architecture">模块架构</a>
+        <a href="#quickstart">快速上手</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="切换浅色/深色模式" title="切换浅色/深色模式">
+          <svg id="themeIconSun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="themeIconMoon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+
+        <a class="github-pill" href="https://github.com/fengstack/simple-seata" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"></path>
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="hero-badge">
+            <span class="hero-badge-dot"></span>
+            <span>Apache 2.0 · Java 8+ · 轻量教学级实现</span>
+          </div>
+
+          <h1 class="hero-title">
+            直击本质的<br />
+            <span class="highlight">分布式事务</span>框架
+          </h1>
+
+          <p class="hero-desc">
+            提炼 Apache Seata (Fescar) 核心精髓，剥离繁杂外围包装。通过简洁凝练的多模块代码，带你透彻掌握 <strong>Netty 自定义二进制 RPC</strong> 与 <strong>AT 模式前后镜像补偿</strong>全链路。
+          </p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#quickstart">
+              <span>5 分钟跑起来</span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M5 12h14M13 5l7 7-7 7"></path>
+              </svg>
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/fengstack/simple-seata/blob/master/docs/learning/at-mode-guide.md" target="_blank" rel="noopener noreferrer">
+              阅读 AT 源码指南
+            </a>
+          </div>
+
+          <div class="hero-meta">
+            <span class="hero-meta-item">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              零外部中间件依赖
+            </span>
+            <span class="hero-meta-item">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              内嵌 TC + H2 可观测演示
+            </span>
+            <span class="hero-meta-item">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
+              适合单步 Debug
+            </span>
+          </div>
+        </div>
+
+        <!-- Topology Visual Card -->
+        <div class="hero-visual" aria-label="分布式事务拓扑示意">
+          <div class="visual-header">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <span class="visual-title">seata-examples · DemoApp</span>
+          </div>
+          <div class="visual-body">
+            <div class="xid-banner">
+              <span class="xid-label">RootContext.XID</span>
+              <span class="xid-value">127.0.0.1:8091:20481001</span>
+            </div>
+
+            <div class="topo-row">
+              <div class="topo-node">
+                <div class="topo-node-head">
+                  <span class="topo-role">RM · 库存库</span>
+                  <span class="topo-status">UndoLog 已写入</span>
+                </div>
+                <h4>StorageService</h4>
+                <p>count: 100 → 98</p>
+              </div>
+              <div class="topo-node">
+                <div class="topo-node-head">
+                  <span class="topo-role">RM · 账户库</span>
+                  <span class="topo-status">UndoLog 已写入</span>
+                </div>
+                <h4>AccountService</h4>
+                <p>money: 500 → 400</p>
+              </div>
+            </div>
+
+            <div class="topo-tc">
+              <div class="topo-tc-left">
+                <span class="topo-tc-title">TC · EmbeddedTC (8091)</span>
+                <span class="topo-tc-sub">全局事务状态机 · 行锁表 · 二阶段异步调度</span>
+              </div>
+              <span class="proto-pill">0xdada · 14B</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Core Capabilities</span>
+          <h2 class="section-title">去粗取精，只保留真正核心的设计</h2>
+          <p class="section-desc">
+            不依赖庞大的 Spring 自动装配或微服务注册中心。每一行代码都服务于理解分布式事务最关键的底层机制。
+          </p>
+        </div>
+
+        <div class="features-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+              </svg>
+            </div>
+            <h3>无侵入 AT 模式全闭环</h3>
+            <p>
+              通过 JDBC 代理层透明拦截 SQL，借助 Druid AST 解析表名与条件，自动抓取 Before / After Image，并与业务数据在同一本地事务内原子写入 <code>undo_log</code>。
+            </p>
+            <div class="tag-list">
+              <span class="chip">DataSourceProxy</span>
+              <span class="chip">ConnectionProxy</span>
+              <span class="chip">Druid AST</span>
+              <span class="chip">UndoLogManager</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+              </svg>
+            </div>
+            <h3>Netty 私有二进制 RPC</h3>
+            <p>
+              基于 Netty 4 构建双向长连接异步通信，包含心跳保活、<code>MessageFuture</code> 回调定位与 <code>MergedWrapMessage</code> 批量合并发送，完整演示自定义协议编解码。
+            </p>
+            <div class="tag-list">
+              <span class="chip">0xdada 魔数</span>
+              <span class="chip">MessageCodecHandler</span>
+              <span class="chip">TmRpcClient</span>
+              <span class="chip">RmRpcClient</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+            </div>
+            <h3>全局行锁与防脏写保护</h3>
+            <p>
+              一阶段提交即释放数据库本地锁，靠 TC 维护全局行锁隔离并发写；二阶段回滚前严格比对当前库记录与 <code>afterImage</code>，一旦发现外部脏写立即阻断并报警。
+            </p>
+            <div class="tag-list">
+              <span class="chip">Global Lock</span>
+              <span class="chip">AfterImage 校验</span>
+              <span class="chip">AsyncWorker</span>
+            </div>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="5 3 19 12 5 21 5 3"></polygon>
+              </svg>
+            </div>
+            <h3>开箱即用的可观测演练</h3>
+            <p>
+              内置 H2 内存数据库与 <code>EmbeddedTC</code>，无需安装 MySQL 或独立部署服务端。一键运行 <code>DemoApp</code> 即可实时打印两库数据变化与原始 <code>undo_log</code> JSON。
+            </p>
+            <div class="tag-list">
+              <span class="chip">EmbeddedTC</span>
+              <span class="chip">H2 内存库</span>
+              <span class="chip">EndToEndIntegrationTest</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive AT Mode Walkthrough -->
+    <section id="at-flow" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Interactive Walkthrough</span>
+          <h2 class="section-title">直观理解 AT 模式两阶段生命周期</h2>
+          <p class="section-desc">
+            点击下方不同阶段，观察 RM、TC 与业务数据库之间如何协作，以及 <code>storage</code> 业务表与 <code>undo_log</code> 镜像日志的实时变化。
+          </p>
+        </div>
+
+        <div class="at-stage-tabs" role="tablist" aria-label="AT 模式执行阶段">
+          <button class="stage-tab active" role="tab" aria-selected="true" data-stage="phase1">
+            <span class="stage-tab-num">01</span>一阶段本地提交
+          </button>
+          <button class="stage-tab" role="tab" aria-selected="false" data-stage="commit">
+            <span class="stage-tab-num">02</span>二阶段异步提交
+          </button>
+          <button class="stage-tab" role="tab" aria-selected="false" data-stage="rollback">
+            <span class="stage-tab-num">03</span>二阶段反向补偿
+          </button>
+          <button class="stage-tab" role="tab" aria-selected="false" data-stage="dirty">
+            <span class="stage-tab-num">04</span>防脏写校验机制
+          </button>
+        </div>
+
+        <div class="at-workspace" id="atWorkspace">
+          <ol class="at-steps-list" id="atStepsList"></ol>
+
+          <div class="snapshot-panel">
+            <div class="snapshot-card">
+              <div class="snapshot-head">
+                <span>TABLE · storage_tbl</span>
+                <span class="snapshot-tag" id="dbStatusTag">已提交 · 释放本地锁</span>
+              </div>
+              <table class="snapshot-table">
+                <thead>
+                  <tr>
+                    <th>id</th>
+                    <th>commodity_code</th>
+                    <th>count</th>
+                  </tr>
+                </thead>
+                <tbody id="dbTableBody"></tbody>
+              </table>
+            </div>
+
+            <div class="snapshot-card">
+              <div class="snapshot-head">
+                <span>TABLE · undo_log (rollback_info)</span>
+                <span class="snapshot-tag" id="undoStatusTag">已持久化</span>
+              </div>
+              <pre class="snapshot-json" id="undoJsonBox"></pre>
+            </div>
+
+            <div class="snapshot-note" id="atStageNote"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Binary Protocol Inspector -->
+    <section id="protocol" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Binary RPC Protocol</span>
+          <h2 class="section-title">14 字节定长报文头，轻量高效的私有协议</h2>
+          <p class="section-desc">
+            点选协议帧的任意区段，查看字段定义、位标志与在 <code>MessageCodecHandler</code> 中的编解码职责。
+          </p>
+        </div>
+
+        <div class="protocol-card">
+          <div class="frame-bar" role="tablist" aria-label="二进制报文结构">
+            <button class="frame-segment active" data-seg="magic" type="button">
+              <span class="seg-name">Magic</span>
+              <span class="seg-size">2 Bytes · 0xdada</span>
+            </button>
+            <button class="frame-segment" data-seg="flag" type="button">
+              <span class="seg-name">Flag</span>
+              <span class="seg-size">2 Bytes · 控制位</span>
+            </button>
+            <button class="frame-segment" data-seg="type" type="button">
+              <span class="seg-name">TypeCode</span>
+              <span class="seg-size">2 Bytes · 消息类型</span>
+            </button>
+            <button class="frame-segment" data-seg="msgid" type="button">
+              <span class="seg-name">Message ID</span>
+              <span class="seg-size">8 Bytes · 全局序列号</span>
+            </button>
+            <button class="frame-segment" data-seg="body" type="button">
+              <span class="seg-name">Body Content</span>
+              <span class="seg-size">Variable · 业务负载</span>
+            </button>
+          </div>
+
+          <div class="frame-detail" id="frameDetail">
+            <div>
+              <h4 id="segTitle">Magic 魔数校验 (0xdada)</h4>
+              <p id="segDesc">固定 2 字节魔数 0xdada，用于在 Netty 拆包阶段第一时间识别合法协议帧，过滤无效字节流。</p>
+            </div>
+            <div class="frame-meta" id="segMeta"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Modules Architecture -->
+    <section id="architecture" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Modular Architecture</span>
+          <h2 class="section-title">7 个清晰的 Maven 模块，边界一目了然</h2>
+          <p class="section-desc">
+            每个模块职责单一，按依赖层次自底向上组织，方便你按模块逐个击破源码。
+          </p>
+        </div>
+
+        <div class="modules-grid">
+          <a class="module-card featured" href="https://github.com/fengstack/simple-seata/tree/master/seata-rm-datasource" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-rm-datasource</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>AT 模式核心驱动：JDBC 数据源与连接代理、Druid SQL AST 解析器、TableMetaCache 元数据缓存、前后镜像构建以及 UndoLog 异步清理与反向补偿。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">DataSourceProxy</span>
+              <span class="chip">SQLVisitorFactory</span>
+              <span class="chip">UndoExecutor</span>
+              <span class="chip">AsyncWorker</span>
+            </div>
+          </a>
+
+          <a class="module-card" href="https://github.com/fengstack/simple-seata/tree/master/seata-core" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-core</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>事务状态机、ThreadLocal 上下文 <code>RootContext</code>，以及基于 Netty 4 的自定义二进制 RPC 通信层。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">RootContext</span>
+              <span class="chip">RpcServer</span>
+              <span class="chip">MessageCodecHandler</span>
+            </div>
+          </a>
+
+          <a class="module-card" href="https://github.com/fengstack/simple-seata/tree/master/seata-server" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-server</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>TC 事务协调器：负责全局事务生命周期管理、全局行锁申请与释放、二阶段分支异步调度。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">DefaultCoordinator</span>
+              <span class="chip">LockManager</span>
+            </div>
+          </a>
+
+          <a class="module-card" href="https://github.com/fengstack/simple-seata/tree/master/seata-tm" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-tm</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>TM 事务管理器：提供 <code>GlobalTransaction</code> API 与 <code>TransactionalTemplate</code> 编程式事务模板。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">GlobalTransaction</span>
+              <span class="chip">TransactionalTemplate</span>
+            </div>
+          </a>
+
+          <a class="module-card" href="https://github.com/fengstack/simple-seata/tree/master/seata-common" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-common</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>公共基础组件：全局事务标识 <code>XID</code> 生成与反解析、SPI 加载器、线程工厂与统一异常体系。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">XID</span>
+              <span class="chip">FrameworkException</span>
+            </div>
+          </a>
+
+          <a class="module-card" href="https://github.com/fengstack/simple-seata/tree/master/seata-config" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-config</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>轻量化配置管理模块，基于 Typesafe Config 读取本地 <code>application.conf</code> 事务分组与锁重试参数。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">Configuration</span>
+              <span class="chip">FileConfiguration</span>
+            </div>
+          </a>
+
+          <a class="module-card featured" href="https://github.com/fengstack/simple-seata/tree/master/seata-examples" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="module-head">
+                <span class="module-name">seata-examples</span>
+                <span class="module-arrow">↗</span>
+              </div>
+              <p>端到端演练示例：基于 H2 内存库与内嵌 TC，无需任何外部中间件，完整演示二阶段提交、反向补偿回滚、全局行锁冲突与脏写检测。</p>
+            </div>
+            <div class="tag-list">
+              <span class="chip">DemoApp</span>
+              <span class="chip">EmbeddedTC</span>
+              <span class="chip">EndToEndIntegrationTest</span>
+            </div>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quickstart -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-header">
+          <span class="section-eyebrow">Quick Start</span>
+          <h2 class="section-title">三步上手，从运行现象直达源码细节</h2>
+          <p class="section-desc">
+            仅需 JDK 8+ 与 Maven 3.x，克隆仓库后几条命令即可在本地观察完整的分布式事务执行过程。
+          </p>
+        </div>
+
+        <div class="path-grid">
+          <div class="path-card">
+            <span class="path-num">Step 01</span>
+            <h3>跑起来“看见” AT 模式</h3>
+            <p>运行 <code>DemoApp</code>，控制台会逐步打印两库数据变化和 <code>undo_log</code> 原始前后镜像 JSON。</p>
+            <a class="path-link" href="#codeBox">查看运行命令 ↓</a>
+          </div>
+          <div class="path-card">
+            <span class="path-num">Step 02</span>
+            <h3>跟着指南走一遍全链路</h3>
+            <p>按一阶段、二阶段提交、回滚与防脏写的顺序，对照仓库真实类和推荐断点位置深入理解。</p>
+            <a class="path-link" href="https://github.com/fengstack/simple-seata/blob/master/docs/learning/at-mode-guide.md" target="_blank" rel="noopener noreferrer">打开学习指南 ↗</a>
+          </div>
+          <div class="path-card">
+            <span class="path-num">Step 03</span>
+            <h3>阅读可执行的集成测试</h3>
+            <p><code>EndToEndIntegrationTest</code> 覆盖提交、回滚、全局锁冲突与脏写检测四个场景，附完整中文注释。</p>
+            <a class="path-link" href="https://github.com/fengstack/simple-seata/blob/master/seata-examples/src/test/java/io/spring2go/seata/examples/EndToEndIntegrationTest.java" target="_blank" rel="noopener noreferrer">查看测试源码 ↗</a>
+          </div>
+        </div>
+
+        <div class="code-window" id="codeBox">
+          <div class="code-toolbar">
+            <div class="code-tabs" role="tablist">
+              <button class="code-tab active" data-snippet="demo" type="button">一键运行 DemoApp</button>
+              <button class="code-tab" data-snippet="test" type="button">端到端集成测试</button>
+              <button class="code-tab" data-snippet="proxy" type="button">数据源代理示例 (Java)</button>
+            </div>
+            <button class="copy-btn" id="copyBtn" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <span id="copyBtnText">复制代码</span>
+            </button>
+          </div>
+          <pre class="code-content"><code id="codeDisplay"></code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- Origin & Tech Stack -->
+    <section class="section">
+      <div class="container">
+        <div class="origin-banner">
+          <div>
+            <h3>项目渊源与致谢</h3>
+            <p>
+              本项目最初由微服务与分布式系统架构师 <strong>杨波（bobo / spring2go）</strong> 在剖析分布式事务框架源码时编写。鉴于原开源仓库现已下线，本仓库作为一份清晰的<strong>源码级学习归档</strong>持续维护，供广大分布式架构爱好者研读、调试与复习。
+            </p>
+          </div>
+          <div class="stack-pills" aria-label="核心技术栈">
+            <span class="stack-pill">Java 8+</span>
+            <span class="stack-pill">Netty 4.1.24</span>
+            <span class="stack-pill">Druid 1.1.12</span>
+            <span class="stack-pill">Fastjson 1.2.48</span>
+            <span class="stack-pill">Typesafe Config</span>
+            <span class="stack-pill">Apache 2.0</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Simple-Seata · 基于 Apache License 2.0 开源协议</span>
+      <div class="footer-links">
+        <a href="https://github.com/fengstack/simple-seata" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <a href="https://github.com/fengstack/simple-seata/blob/master/docs/learning/at-mode-guide.md" target="_blank" rel="noopener noreferrer">AT 模式学习指南</a>
+        <a href="https://github.com/fengstack/simple-seata/blob/master/LICENSE" target="_blank" rel="noopener noreferrer">LICENSE</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js"></script>
+</body>
+</html>
