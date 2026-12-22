@@ -30,6 +30,54 @@
   });
 
   /* ------------------------------------------------------------------------
+   * 1b. Mobile Navigation Menu
+   * ------------------------------------------------------------------------ */
+  const menuToggle = document.getElementById('menuToggle');
+  const mobileMenu = document.getElementById('mobileMenu');
+  const menuIconOpen = document.getElementById('menuIconOpen');
+  const menuIconClose = document.getElementById('menuIconClose');
+
+  function setMobileMenu(open) {
+    if (!menuToggle || !mobileMenu) return;
+    mobileMenu.hidden = !open;
+    menuToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+    menuToggle.setAttribute('aria-label', open ? '收起导航菜单' : '展开导航菜单');
+    if (menuIconOpen && menuIconClose) {
+      menuIconOpen.style.display = open ? 'none' : 'block';
+      menuIconClose.style.display = open ? 'block' : 'none';
+    }
+  }
+
+  if (menuToggle && mobileMenu) {
+    menuToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMobileMenu(mobileMenu.hidden);
+    });
+
+    mobileMenu.querySelectorAll('a').forEach((link) => {
+      link.addEventListener('click', () => setMobileMenu(false));
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!mobileMenu.hidden && !mobileMenu.contains(e.target) && !menuToggle.contains(e.target)) {
+        setMobileMenu(false);
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !mobileMenu.hidden) {
+        setMobileMenu(false);
+      }
+    });
+
+    window.addEventListener('resize', () => {
+      if (window.innerWidth > 820 && !mobileMenu.hidden) {
+        setMobileMenu(false);
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------------
    * 2. Interactive AT Mode Walkthrough
    * ------------------------------------------------------------------------ */
   const atStages = {
@@ -380,8 +428,9 @@ try (Connection conn = dataSourceProxy.getConnection()) {
   /* ------------------------------------------------------------------------
    * 5. Active Navigation Highlight on Scroll
    * ------------------------------------------------------------------------ */
-  const navLinks = document.querySelectorAll('.nav-links a');
-  const sections = Array.from(navLinks)
+  const navLinks = document.querySelectorAll('.nav-links a, .mobile-menu-inner a');
+  const desktopNavLinks = document.querySelectorAll('.nav-links a');
+  const sections = Array.from(desktopNavLinks)
     .map((link) => document.querySelector(link.getAttribute('href')))
     .filter(Boolean);
 
